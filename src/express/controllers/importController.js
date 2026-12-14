@@ -1,7 +1,13 @@
 // Turns a recipe photo or a recipe web page into the app's recipe structure
 // using Google Gemini (free tier). Requires GEMINI_API_KEY in the environment.
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
+// Tried in order; the next one is used if a model is not found or overloaded.
+const GEMINI_MODELS = [
+	process.env.GEMINI_MODEL,
+	"gemini-flash-latest",
+	"gemini-2.5-flash",
+	"gemini-flash-lite-latest",
+].filter((m, i, list) => m && list.indexOf(m) === i);
 const GEMINI_URL = (model) =>
 	`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
@@ -15,14 +21,14 @@ const RECIPE_SCHEMA = {
 	properties: {
 		recipeName: { type: "STRING" },
 		description: { type: "STRING" },
-		category: { type: "STRING", enum: [...CATEGORIES, ""] },
+		category: { type: "STRING", enum: [...CATEGORIES, "other"] },
 		ingredients: {
 			type: "ARRAY",
 			items: {
 				type: "OBJECT",
 				properties: {
 					amount: { type: "NUMBER" },
-					unit: { type: "STRING", enum: ["", "cup", "tbsp", "tsp", "g", "ml"] },
+					unit: { type: "STRING", enum: ["unit", "cup", "tbsp", "tsp", "g", "ml"] },
 					ing: { type: "STRING" },
 				},
 				required: ["amount", "unit", "ing"],
@@ -37,9 +43,9 @@ const INSTRUCTIONS = `You extract a cooking recipe and return it as JSON.
 Write every text field in Hebrew (translate if the source is in another language).
 - recipeName: the dish name.
 - description: one or two short sentences about the dish.
-- category: the best match from the allowed list, or "" if none fits.
+- category: the best match from the allowed list, or "other" if none fits.
 - ingredients: one item per ingredient.
-  * unit: "cup" (כוס), "tbsp" (כף), "tsp" (כפית), "g" (גרם; convert kg to grams), "ml" (מ"ל; convert liters to ml), or "" for pieces / anything else.
+  * unit: "cup" (כוס), "tbsp" (כף), "tsp" (כפית), "g" (גרם; convert kg to grams), "ml" (מ"ל; convert liters to ml), or "unit" for pieces / anything else.
   * amount: a number (use decimals for fractions: ½ = 0.5, ¼ = 0.25, ⅓ = 0.333). Use 0 when no amount is given ("salt to taste").
   * ing: the ingredient name only, plus any note such as "קצוץ דק" or "לפי הטעם". Do not repeat the amount or unit here.
 - method: the preparation steps in order, one step per array item, without numbering.
@@ -132,12 +138,8 @@ const fetchPage = async (url) => {
 
 // --- Gemini --------------------------------------------------------------
 
-const askGemini = async (parts) => {
-	const key = process.env.GEMINI_API_KEY;
-	if (!key) {
-		throw Object.assign(new Error("חסר GEMINI_API_KEY בשרת"), { status: 500 });
-	}
-	const res = await fetch(GEMINI_URL(GEMINI_MODEL), {
+const callGemini = async (model, key, parts) => {
+	const res = await fetch(GEMINI_URL(model), {
 		method: "POST",
 		headers: { "Content-Type": "application/json", "x-goog-api-key": key },
 		body: JSON.stringify({
@@ -152,13 +154,30 @@ const askGemini = async (parts) => {
 		signal: AbortSignal.timeout(60000),
 	});
 	const data = await res.json().catch(() => ({}));
+	return { res, data };
+};
+
+const askGemini = async (parts) => {
+	const key = process.env.GEMINI_API_KEY;
+	if (!key) {
+		throw Object.assign(new Error("חסר GEMINI_API_KEY בשרת"), { status: 500 });
+	}
+	let res;
+	let data;
+	for (const model of GEMINI_MODELS) {
+		({ res, data } = await callGemini(model, key, parts));
+		if (res.ok) break;
+		console.error(`Gemini error (${model}):`, res.status, JSON.stringify(data).slice(0, 800));
+		// 404 = model not available, 503 = overloaded: try the next model
+		if (res.status !== 404 && res.status !== 503) break;
+	}
 	if (!res.ok) {
-		console.error("Gemini error:", res.status, JSON.stringify(data).slice(0, 500));
-		const msg =
-			res.status === 429
-				? "חרגנו ממכסת השימוש החינמית, נסו שוב בעוד דקה"
-				: "שירות הבינה המלאכותית החזיר שגיאה";
-		throw Object.assign(new Error(msg), { status: 502 });
+		const detail = data?.error?.message ? ` (${res.status}: ${data.error.message.slice(0, 200)})` : ` (${res.status})`;
+		let msg = "שירות הבינה המלאכותית החזיר שגיאה";
+		if (res.status === 429) msg = "חרגנו ממכסת השימוש החינמית, נסו שוב בעוד דקה";
+		else if (res.status === 400 && /API key/i.test(data?.error?.message || "")) msg = "מפתח ה-API של Gemini אינו תקין";
+		else if (res.status === 403) msg = "מפתח ה-API של Gemini חסום או ללא הרשאה";
+		throw Object.assign(new Error(msg + detail), { status: 502 });
 	}
 	const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
 	try {
