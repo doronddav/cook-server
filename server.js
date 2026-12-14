@@ -1,3 +1,4 @@
+require("dotenv").config();
 //  require('./express/expressServer')
  require('./src/mongoose/connectToDB.js')
 
@@ -10,7 +11,7 @@ const port = process.env.PORT || 3000;
 
 server.use(cors());
 
-server.use(express.json());
+server.use(express.json({ limit: "12mb" }));
 server.use("/recipes", recipeRouter);
 // server.get("/", recipeRouter);
 

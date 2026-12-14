@@ -31,7 +31,7 @@ exports.addRecipeWithImage = async (req, res) => {
 			ingredients,
 			method,
 			category,
-			img: imgPath,
+			img: imgPath || img || "",
 		});
 
 		res.status(201).json({
