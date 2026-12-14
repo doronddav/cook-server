@@ -1,8 +1,8 @@
-// Web push notifications: phones subscribe, and every Thursday at 16:00
-// (Israel time) everyone gets a recipe suggestion for the weekend.
+// Web push notifications: phones subscribe, and every Thursday at 14:00
+// (Israel time) everyone gets the weekly reminder.
 //
 // Environment: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, CRON_SECRET, and
-// optionally VAPID_SUBJECT and APP_URL.
+// optionally VAPID_SUBJECT and PUSH_TITLE / PUSH_BODY / PUSH_URL (see weeklyPayload).
 
 const webpush = require("web-push");
 const Recipe = require("../../mongoose/recipeModel");
@@ -10,9 +10,9 @@ const { PushSubscription, PushSend } = require("../../mongoose/pushModels");
 
 const TIME_ZONE = "Asia/Jerusalem";
 const SEND_DAY = "Thu";
-const SEND_HOUR = 16;
+const SEND_HOUR = 14;
 // Late triggers (Render waking up, GitHub Actions delays) may still send until this hour.
-const LAST_HOUR = 20;
+const LAST_HOUR = 18;
 
 let vapidReady = false;
 const ensureVapid = () => {
@@ -61,13 +61,24 @@ const pickRecipe = async () => {
 	return recipe;
 };
 
+// The weekly message. It can be changed in Render (Environment) without a code change:
+//   PUSH_TITLE - the bold first line
+//   PUSH_BODY  - the text; set it to "random" to suggest a random recipe from the book instead
+//   PUSH_URL   - the page opened when tapping the message (default: home page)
+const DEFAULT_TITLE = "T.D.N.G 🍳";
+const DEFAULT_BODY = "לא לשכוח לבשל לקראת השבוע הבא 🥰";
+
 const weeklyPayload = async () => {
-	const recipe = await pickRecipe();
-	if (!recipe) {
-		return { title: "מה מבשלים לשבת? 🍲", body: "היכנסו לספר המתכונים שלכם", url: "/" };
+	const title = (process.env.PUSH_TITLE || "").trim() || DEFAULT_TITLE;
+	const body = (process.env.PUSH_BODY || "").trim() || DEFAULT_BODY;
+	const url = (process.env.PUSH_URL || "").trim() || "/";
+	if (body.toLowerCase() !== "random") {
+		return { title, body, url, tag: "weekly" };
 	}
+	const recipe = await pickRecipe();
+	if (!recipe) return { title, body: "היכנסו לספר המתכונים שלכם", url: "/", tag: "weekly" };
 	return {
-		title: "מה מבשלים לשבת? 🍲",
+		title,
 		body: `אולי ${recipe.recipeName}? לחצו לפתיחת המתכון`,
 		url: recipe.id ? `/recipe/${recipe.id}` : "/",
 		tag: "weekly",
@@ -192,4 +203,4 @@ exports.startWeeklyTimer = () => {
 	}, 10 * 60 * 1000).unref();
 };
 
-exports._internals = { israelNow, isSendWindow, maybeSendWeekly };
+exports._internals = { israelNow, isSendWindow, maybeSendWeekly, weeklyPayload };
