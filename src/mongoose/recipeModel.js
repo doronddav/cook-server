@@ -47,6 +47,11 @@ const recipeSchema = mongoose.Schema({
 	category: {
 		type: String,
 	},
+	// Whether the recipe is shared with other users (for the future social feed)
+	isGlobalRecipy: {
+		type: Boolean,
+		default: false,
+	},
 	description: {
 		type: String,
 	},

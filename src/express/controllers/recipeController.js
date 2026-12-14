@@ -15,6 +15,7 @@ exports.addRecipeWithImage = async (req, res) => {
 			method,
 			category,
 			img,
+			isGlobalRecipy,
 		} = req.body;
 
 		let imgPath = null;
@@ -32,6 +33,7 @@ exports.addRecipeWithImage = async (req, res) => {
 			method,
 			category,
 			img: imgPath || img || "",
+			isGlobalRecipy: isGlobalRecipy === true,
 		});
 
 		res.status(201).json({
@@ -124,6 +126,7 @@ exports.updateRecipe = async (req, res) => {
         });		
 		editedRecipe.method = updatedData.method;
 		if (updatedData.category !== undefined) editedRecipe.category = updatedData.category;
+		if (updatedData.isGlobalRecipy !== undefined) editedRecipe.isGlobalRecipy = updatedData.isGlobalRecipy === true;
 	
 
 		const edetedRecipe = await Recipe.findByIdAndUpdate(

@@ -7,7 +7,7 @@ const GEMINI_URL = (model) =>
 
 const CATEGORIES = [
 	"pizza", "pasta", "bread", "deserts", "meat", "soup", "asian", "salad",
-	"fish", "chicken", "breakfast", "vegan", "mexican", "cakes", "drinks",
+	"fish", "chicken", "breakfast", "vegan", "mexican", "cakes", "drinks", "baby",
 ];
 
 const RECIPE_SCHEMA = {
