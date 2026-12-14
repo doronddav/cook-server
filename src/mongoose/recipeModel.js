@@ -28,6 +28,10 @@ const recipeSchema = mongoose.Schema({
 					type: Number,
 					required: false,
 				},
+				unit: {
+					type: String,
+					required: false,
+				},
 				ing: {
 					type: String,
 					required: false,

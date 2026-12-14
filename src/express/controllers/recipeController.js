@@ -123,6 +123,7 @@ exports.updateRecipe = async (req, res) => {
             return rest;
         });		
 		editedRecipe.method = updatedData.method;
+		if (updatedData.category !== undefined) editedRecipe.category = updatedData.category;
 	
 
 		const edetedRecipe = await Recipe.findByIdAndUpdate(
