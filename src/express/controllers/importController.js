@@ -138,7 +138,14 @@ const fetchPage = async (url) => {
 
 // --- Gemini --------------------------------------------------------------
 
-const callGemini = async (model, key, parts) => {
+// Per-attempt and overall limits. Reading a recipe needs no long reasoning, so thinking is
+// turned off: with it on, newer "flash" models often took longer than a minute on a photo.
+const ATTEMPT_TIMEOUT_MS = 45000;
+const TOTAL_TIMEOUT_MS = 100000;
+
+const isTimeout = (err) => err && (err.name === "TimeoutError" || err.name === "AbortError");
+
+const callGemini = async (model, key, parts, { thinking = false, timeoutMs = ATTEMPT_TIMEOUT_MS } = {}) => {
 	const res = await fetch(GEMINI_URL(model), {
 		method: "POST",
 		headers: { "Content-Type": "application/json", "x-goog-api-key": key },
@@ -149,9 +156,11 @@ const callGemini = async (model, key, parts) => {
 				temperature: 0.2,
 				responseMimeType: "application/json",
 				responseSchema: RECIPE_SCHEMA,
+				// thinkingBudget 0 = no thinking on 2.5 Flash, minimal thinking on Gemini 3+ Flash
+				...(thinking ? {} : { thinkingConfig: { thinkingBudget: 0 } }),
 			},
 		}),
-		signal: AbortSignal.timeout(60000),
+		signal: AbortSignal.timeout(timeoutMs),
 	});
 	const data = await res.json().catch(() => ({}));
 	return { res, data };
@@ -164,12 +173,33 @@ const askGemini = async (parts) => {
 	}
 	let res;
 	let data;
+	let timedOut = false;
+	const deadline = Date.now() + TOTAL_TIMEOUT_MS;
 	for (const model of GEMINI_MODELS) {
-		({ res, data } = await callGemini(model, key, parts));
+		const left = deadline - Date.now();
+		if (left < 5000) break;
+		const timeoutMs = Math.min(ATTEMPT_TIMEOUT_MS, left);
+		try {
+			({ res, data } = await callGemini(model, key, parts, { timeoutMs }));
+			// A model that rejects the thinking setting: ask it again with its defaults
+			if (res.status === 400 && /thinking/i.test(data?.error?.message || "")) {
+				({ res, data } = await callGemini(model, key, parts, { thinking: true, timeoutMs }));
+			}
+		} catch (err) {
+			if (!isTimeout(err)) throw err;
+			console.error(`Gemini timeout (${model}) after ${timeoutMs}ms`);
+			timedOut = true;
+			res = undefined;
+			continue; // slow model: try the next one
+		}
 		if (res.ok) break;
 		console.error(`Gemini error (${model}):`, res.status, JSON.stringify(data).slice(0, 800));
 		// 404 = model not available, 503 = overloaded: try the next model
 		if (res.status !== 404 && res.status !== 503) break;
+	}
+	if (!res) {
+		const msg = timedOut ? "שירות הבינה המלאכותית לא הגיב בזמן, נסו שוב בעוד רגע" : "שירות הבינה המלאכותית אינו זמין כרגע";
+		throw Object.assign(new Error(msg), { status: 504 });
 	}
 	if (!res.ok) {
 		const detail = data?.error?.message ? ` (${res.status}: ${data.error.message.slice(0, 200)})` : ` (${res.status})`;
