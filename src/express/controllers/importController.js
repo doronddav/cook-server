@@ -1,12 +1,15 @@
 // Turns a recipe photo or a recipe web page into the app's recipe structure
 // using Google Gemini (free tier). Requires GEMINI_API_KEY in the environment.
 
-// Tried in order; the next one is used if a model is not found or overloaded.
+// Tried in order; the next one is used if a model is missing, overloaded, over quota or slow.
+// Different model generations are listed on purpose: they rarely are all overloaded at once.
 const GEMINI_MODELS = [
 	process.env.GEMINI_MODEL,
 	"gemini-flash-latest",
-	"gemini-2.5-flash",
+	"gemini-3.6-flash",
 	"gemini-flash-lite-latest",
+	"gemini-3.1-flash-lite",
+	"gemini-2.5-flash",
 ].filter((m, i, list) => m && list.indexOf(m) === i);
 const GEMINI_URL = (model) =>
 	`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -142,6 +145,10 @@ const fetchPage = async (url) => {
 // turned off: with it on, newer "flash" models often took longer than a minute on a photo.
 const ATTEMPT_TIMEOUT_MS = 45000;
 const TOTAL_TIMEOUT_MS = 100000;
+// Overload (5xx) is usually brief: when every model fails, wait and go over the overloaded ones again.
+const RETRY_WAITS_MS = [3000, 8000];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const isTimeout = (err) => err && (err.name === "TimeoutError" || err.name === "AbortError");
 
@@ -166,49 +173,68 @@ const callGemini = async (model, key, parts, { thinking = false, timeoutMs = ATT
 	return { res, data };
 };
 
+const geminiError = ({ timedOut, status, message = "" }) => {
+	const fail = (msg, httpStatus) => Object.assign(new Error(msg), { status: httpStatus });
+	if (timedOut) return fail("שירות הבינה המלאכותית לא הגיב בזמן, נסו שוב בעוד רגע", 504);
+	if (status >= 500) return fail("שירות הבינה המלאכותית עמוס כרגע, נסו שוב בעוד כמה דקות", 503);
+	let msg = "שירות הבינה המלאכותית החזיר שגיאה";
+	if (status === 429) msg = "חרגנו ממכסת השימוש החינמית, נסו שוב בעוד דקה";
+	else if (status === 400 && /API key/i.test(message)) msg = "מפתח ה-API של Gemini אינו תקין";
+	else if (status === 403) msg = "מפתח ה-API של Gemini חסום או ללא הרשאה";
+	return fail(msg + (message ? ` (${status}: ${message.slice(0, 200)})` : ` (${status})`), 502);
+};
+
 const askGemini = async (parts) => {
 	const key = process.env.GEMINI_API_KEY;
 	if (!key) {
 		throw Object.assign(new Error("חסר GEMINI_API_KEY בשרת"), { status: 500 });
 	}
-	let res;
 	let data;
-	let timedOut = false;
+	let failure; // the last failure worth reporting: { status, message } or { timedOut: true }
+	let models = GEMINI_MODELS;
 	const deadline = Date.now() + TOTAL_TIMEOUT_MS;
-	for (const model of GEMINI_MODELS) {
-		const left = deadline - Date.now();
-		if (left < 5000) break;
-		const timeoutMs = Math.min(ATTEMPT_TIMEOUT_MS, left);
-		try {
-			({ res, data } = await callGemini(model, key, parts, { timeoutMs }));
-			// A model that rejects the thinking setting: ask it again with its defaults
-			if (res.status === 400 && /thinking/i.test(data?.error?.message || "")) {
-				({ res, data } = await callGemini(model, key, parts, { thinking: true, timeoutMs }));
-			}
-		} catch (err) {
-			if (!isTimeout(err)) throw err;
-			console.error(`Gemini timeout (${model}) after ${timeoutMs}ms`);
-			timedOut = true;
-			res = undefined;
-			continue; // slow model: try the next one
+
+	for (let round = 0; !data && models.length; round++) {
+		if (round > 0) {
+			const wait = RETRY_WAITS_MS[round - 1];
+			if (wait === undefined || deadline - Date.now() < wait + 5000) break;
+			await sleep(wait);
 		}
-		if (res.ok) break;
-		console.error(`Gemini error (${model}):`, res.status, JSON.stringify(data).slice(0, 800));
-		// 404 = model not available, 503 = overloaded: try the next model
-		if (res.status !== 404 && res.status !== 503) break;
+		const overloaded = [];
+		for (const model of models) {
+			const left = deadline - Date.now();
+			if (left < 5000) break;
+			const timeoutMs = Math.min(ATTEMPT_TIMEOUT_MS, left);
+			let reply;
+			try {
+				reply = await callGemini(model, key, parts, { timeoutMs });
+				// A model that rejects the thinking setting: ask it again with its defaults
+				if (reply.res.status === 400 && /thinking/i.test(reply.data?.error?.message || "")) {
+					reply = await callGemini(model, key, parts, { thinking: true, timeoutMs });
+				}
+			} catch (err) {
+				if (!isTimeout(err)) throw err;
+				console.error(`Gemini timeout (${model}) after ${timeoutMs}ms`);
+				failure = { timedOut: true };
+				continue; // slow model: try the next one
+			}
+			if (reply.res.ok) {
+				data = reply.data;
+				break;
+			}
+			const { status } = reply.res;
+			console.error(`Gemini error (${model}):`, status, JSON.stringify(reply.data).slice(0, 800));
+			// A missing model says nothing about the others, so it must not hide their failure
+			if (status !== 404 || !failure) failure = { status, message: reply.data?.error?.message || "" };
+			if (status >= 500) overloaded.push(model);
+			// 404 = model not available, 429 = quota, which is counted per model: try the next model.
+			// Anything else (bad key, bad request) would fail the same way everywhere.
+			else if (status !== 404 && status !== 429) throw geminiError(failure);
+		}
+		models = overloaded;
 	}
-	if (!res) {
-		const msg = timedOut ? "שירות הבינה המלאכותית לא הגיב בזמן, נסו שוב בעוד רגע" : "שירות הבינה המלאכותית אינו זמין כרגע";
-		throw Object.assign(new Error(msg), { status: 504 });
-	}
-	if (!res.ok) {
-		const detail = data?.error?.message ? ` (${res.status}: ${data.error.message.slice(0, 200)})` : ` (${res.status})`;
-		let msg = "שירות הבינה המלאכותית החזיר שגיאה";
-		if (res.status === 429) msg = "חרגנו ממכסת השימוש החינמית, נסו שוב בעוד דקה";
-		else if (res.status === 400 && /API key/i.test(data?.error?.message || "")) msg = "מפתח ה-API של Gemini אינו תקין";
-		else if (res.status === 403) msg = "מפתח ה-API של Gemini חסום או ללא הרשאה";
-		throw Object.assign(new Error(msg + detail), { status: 502 });
-	}
+	if (!data) throw geminiError(failure);
+
 	const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
 	try {
 		return JSON.parse(text);
@@ -231,19 +257,31 @@ const clean = (r) => ({
 	method: (Array.isArray(r.method) ? r.method : []).map((s) => String(s).trim()).filter(Boolean),
 });
 
-// POST /recipes/import  body: { url } or { image: <base64>, mimeType }
+const MAX_IMAGES = 2; // e.g. a recipe that spans two pages
+
+// POST /recipes/import  body: { url } or { images: [<base64>, ...] } (up to MAX_IMAGES).
+// { image: <base64>, mimeType } still works for app versions that send a single photo.
 exports.importRecipe = async (req, res) => {
 	try {
 		const { url, image, mimeType } = req.body || {};
+		const images = Array.isArray(req.body?.images) ? req.body.images : image ? [image] : [];
 		let parts;
 		let img = "";
 
-		if (image) {
-			const data = String(image).replace(/^data:[^;]+;base64,/, "");
-			parts = [
-				{ inlineData: { mimeType: mimeType || "image/jpeg", data } },
-				{ text: "Extract the recipe shown in this image." },
-			];
+		if (images.length > MAX_IMAGES) {
+			return res.status(400).json({ status: "fail", message: `אפשר לשלוח עד ${MAX_IMAGES} תמונות` });
+		}
+		if (images.length) {
+			parts = images.map((item) => {
+				const [, type, data] = String(item).match(/^(?:data:([^;]+);base64,)?([\s\S]*)$/);
+				return { inlineData: { mimeType: type || mimeType || "image/jpeg", data } };
+			});
+			parts.push({
+				text:
+					images.length === 1
+						? "Extract the recipe shown in this image."
+						: "These images show parts of one recipe (for example two pages), in any order. Combine them into a single recipe, without repeating ingredients or steps that appear in both.",
+			});
 		} else if (url) {
 			const html = await fetchPage(url);
 			const ld = findJsonLdRecipe(html);
