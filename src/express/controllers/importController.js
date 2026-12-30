@@ -2,12 +2,13 @@
 // using Google Gemini (free tier). Requires GEMINI_API_KEY in the environment.
 
 // Tried in order; the next one is used if a model is missing, overloaded, over quota or slow.
+// A fast Lite model comes second, so a slow first model costs little.
 // Different model generations are listed on purpose: they rarely are all overloaded at once.
 const GEMINI_MODELS = [
 	process.env.GEMINI_MODEL,
 	"gemini-flash-latest",
-	"gemini-3.6-flash",
 	"gemini-flash-lite-latest",
+	"gemini-3.6-flash",
 	"gemini-3.1-flash-lite",
 	"gemini-2.5-flash",
 ].filter((m, i, list) => m && list.indexOf(m) === i);
@@ -143,8 +144,8 @@ const fetchPage = async (url) => {
 
 // --- Gemini --------------------------------------------------------------
 
-// Per-attempt and overall limits.
-const ATTEMPT_TIMEOUT_MS = 45000;
+// Per-attempt and overall limits. A healthy model answers in well under 25 seconds.
+const ATTEMPT_TIMEOUT_MS = 25000;
 const TOTAL_TIMEOUT_MS = 100000;
 // Overload (5xx) is usually brief: when every model fails, wait and go over the overloaded ones again.
 const RETRY_WAITS_MS = [3000, 8000];
