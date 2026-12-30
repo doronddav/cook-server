@@ -143,8 +143,7 @@ const fetchPage = async (url) => {
 
 // --- Gemini --------------------------------------------------------------
 
-// Per-attempt and overall limits. Reading a recipe needs no long reasoning, so thinking is
-// turned off: with it on, newer "flash" models often took longer than a minute on a photo.
+// Per-attempt and overall limits.
 const ATTEMPT_TIMEOUT_MS = 45000;
 const TOTAL_TIMEOUT_MS = 100000;
 // Overload (5xx) is usually brief: when every model fails, wait and go over the overloaded ones again.
@@ -154,7 +153,15 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const isTimeout = (err) => err && (err.name === "TimeoutError" || err.name === "AbortError");
 
-const callGemini = async (model, key, parts, { thinking = false, timeoutMs = ATTEMPT_TIMEOUT_MS } = {}) => {
+// Reading a recipe needs no long reasoning, and thinking made photo imports take over a minute,
+// so each model gets the lowest setting it accepts. Gemini 2.5 takes a budget (0 = off); newer
+// models take a level, where "minimal" is an error on some full Flash models.
+const lowestThinking = (model) => {
+	if (/2\.5/.test(model)) return { thinkingBudget: 0 };
+	return { thinkingLevel: /lite/.test(model) ? "minimal" : "low" };
+};
+
+const callGemini = async (model, key, parts, { tuned = true, timeoutMs = ATTEMPT_TIMEOUT_MS } = {}) => {
 	const res = await fetch(GEMINI_URL(model), {
 		method: "POST",
 		headers: { "Content-Type": "application/json", "x-goog-api-key": key },
@@ -162,11 +169,9 @@ const callGemini = async (model, key, parts, { thinking = false, timeoutMs = ATT
 			systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
 			contents: [{ role: "user", parts }],
 			generationConfig: {
-				temperature: 0.2,
 				responseMimeType: "application/json",
 				responseSchema: RECIPE_SCHEMA,
-				// thinkingBudget 0 = no thinking on 2.5 Flash, minimal thinking on Gemini 3+ Flash
-				...(thinking ? {} : { thinkingConfig: { thinkingBudget: 0 } }),
+				...(tuned ? { temperature: 0.2, thinkingConfig: lowestThinking(model) } : {}),
 			},
 		}),
 		signal: AbortSignal.timeout(timeoutMs),
@@ -175,13 +180,15 @@ const callGemini = async (model, key, parts, { thinking = false, timeoutMs = ATT
 	return { res, data };
 };
 
+const isBadKey = (status, message) => status === 400 && /API key/i.test(message || "");
+
 const geminiError = ({ timedOut, status, message = "" }) => {
 	const fail = (msg, httpStatus) => Object.assign(new Error(msg), { status: httpStatus });
 	if (timedOut) return fail("שירות הבינה המלאכותית לא הגיב בזמן, נסו שוב בעוד רגע", 504);
 	if (status >= 500) return fail("שירות הבינה המלאכותית עמוס כרגע, נסו שוב בעוד כמה דקות", 503);
 	let msg = "שירות הבינה המלאכותית החזיר שגיאה";
 	if (status === 429) msg = "חרגנו ממכסת השימוש החינמית, נסו שוב בעוד דקה";
-	else if (status === 400 && /API key/i.test(message)) msg = "מפתח ה-API של Gemini אינו תקין";
+	else if (isBadKey(status, message)) msg = "מפתח ה-API של Gemini אינו תקין";
 	else if (status === 403) msg = "מפתח ה-API של Gemini חסום או ללא הרשאה";
 	return fail(msg + (message ? ` (${status}: ${message.slice(0, 200)})` : ` (${status})`), 502);
 };
@@ -210,9 +217,11 @@ const askGemini = async (parts) => {
 			let reply;
 			try {
 				reply = await callGemini(model, key, parts, { timeoutMs });
-				// A model that rejects the thinking setting: ask it again with its defaults
-				if (reply.res.status === 400 && /thinking/i.test(reply.data?.error?.message || "")) {
-					reply = await callGemini(model, key, parts, { thinking: true, timeoutMs });
+				// A model may reject our settings with a vague "invalid argument": ask it again with its defaults
+				if (reply.res.status === 400 && !isBadKey(400, reply.data?.error?.message)) {
+					console.error(`Gemini rejected the settings (${model}):`, JSON.stringify(reply.data).slice(0, 800));
+					const rest = Math.max(1000, Math.min(ATTEMPT_TIMEOUT_MS, deadline - Date.now()));
+					reply = await callGemini(model, key, parts, { tuned: false, timeoutMs: rest });
 				}
 			} catch (err) {
 				if (!isTimeout(err)) throw err;
@@ -226,12 +235,13 @@ const askGemini = async (parts) => {
 			}
 			const { status } = reply.res;
 			console.error(`Gemini error (${model}):`, status, JSON.stringify(reply.data).slice(0, 800));
-			// A missing model says nothing about the others, so it must not hide their failure
-			if (status !== 404 || !failure) failure = { status, message: reply.data?.error?.message || "" };
+			const message = reply.data?.error?.message || "";
+			// A model that is missing or rejects the request says nothing about the others, so it must not hide their failure
+			if ((status !== 404 && status !== 400) || !failure || isBadKey(status, message)) failure = { status, message };
 			if (status >= 500) overloaded.push(model);
-			// 404 = model not available, 429 = quota, which is counted per model: try the next model.
-			// Anything else (bad key, bad request) would fail the same way everywhere.
-			else if (status !== 404 && status !== 429) throw geminiError(failure);
+			// 400 = this model rejects the request, 404 = model not available, 429 = quota, which is
+			// counted per model: try the next model. Anything else (bad key) would fail the same way everywhere.
+			else if (![400, 404, 429].includes(status) || isBadKey(status, message)) throw geminiError(failure);
 		}
 		models = overloaded;
 	}
