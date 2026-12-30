@@ -33,8 +33,9 @@ const RECIPE_SCHEMA = {
 					amount: { type: "NUMBER" },
 					unit: { type: "STRING", enum: ["unit", "cup", "tbsp", "tsp", "g", "ml"] },
 					ing: { type: "STRING" },
+					optional: { type: "BOOLEAN" },
 				},
-				required: ["amount", "unit", "ing"],
+				required: ["amount", "unit", "ing", "optional"],
 			},
 		},
 		method: { type: "ARRAY", items: { type: "STRING" } },
@@ -51,6 +52,7 @@ Write every text field in Hebrew (translate if the source is in another language
   * unit: "cup" (כוס), "tbsp" (כף), "tsp" (כפית), "g" (גרם; convert kg to grams), "ml" (מ"ל; convert liters to ml), or "unit" for pieces / anything else.
   * amount: a number (use decimals for fractions: ½ = 0.5, ¼ = 0.25, ⅓ = 0.333). Use 0 when no amount is given ("salt to taste").
   * ing: the ingredient name only, plus any note such as "קצוץ דק" or "לפי הטעם". Do not repeat the amount or unit here.
+  * optional: true when the recipe lets the cook choose whether to use the ingredient, for example "אופציונלי", "לא חובה", "רשות", "אפשר להוסיף", "optional", "if desired", or an ingredient listed under such a heading. Otherwise false. "לפי הטעם" / "to taste", a missing amount, or being a garnish do not by themselves make an ingredient optional. When true, leave the word "אופציונלי" (or similar) out of ing.
 - method: the preparation steps in order, one step per array item, without numbering.
 If the input contains no recipe at all, return recipeName "" and empty arrays.`;
 
@@ -252,6 +254,7 @@ const clean = (r) => ({
 			amount: Number.isFinite(Number(i.amount)) && Number(i.amount) > 0 ? Number(i.amount) : 0,
 			unit: ["cup", "tbsp", "tsp", "g", "ml"].includes(i.unit) ? i.unit : "",
 			ing: String(i.ing || "").trim(),
+			optional: i.optional === true,
 		}))
 		.filter((i) => i.ing),
 	method: (Array.isArray(r.method) ? r.method : []).map((s) => String(s).trim()).filter(Boolean),
