@@ -257,19 +257,31 @@ const clean = (r) => ({
 	method: (Array.isArray(r.method) ? r.method : []).map((s) => String(s).trim()).filter(Boolean),
 });
 
-// POST /recipes/import  body: { url } or { image: <base64>, mimeType }
+const MAX_IMAGES = 2; // e.g. a recipe that spans two pages
+
+// POST /recipes/import  body: { url } or { images: [<base64>, ...] } (up to MAX_IMAGES).
+// { image: <base64>, mimeType } still works for app versions that send a single photo.
 exports.importRecipe = async (req, res) => {
 	try {
 		const { url, image, mimeType } = req.body || {};
+		const images = Array.isArray(req.body?.images) ? req.body.images : image ? [image] : [];
 		let parts;
 		let img = "";
 
-		if (image) {
-			const data = String(image).replace(/^data:[^;]+;base64,/, "");
-			parts = [
-				{ inlineData: { mimeType: mimeType || "image/jpeg", data } },
-				{ text: "Extract the recipe shown in this image." },
-			];
+		if (images.length > MAX_IMAGES) {
+			return res.status(400).json({ status: "fail", message: `אפשר לשלוח עד ${MAX_IMAGES} תמונות` });
+		}
+		if (images.length) {
+			parts = images.map((item) => {
+				const [, type, data] = String(item).match(/^(?:data:([^;]+);base64,)?([\s\S]*)$/);
+				return { inlineData: { mimeType: type || mimeType || "image/jpeg", data } };
+			});
+			parts.push({
+				text:
+					images.length === 1
+						? "Extract the recipe shown in this image."
+						: "These images show parts of one recipe (for example two pages), in any order. Combine them into a single recipe, without repeating ingredients or steps that appear in both.",
+			});
 		} else if (url) {
 			const html = await fetchPage(url);
 			const ld = findJsonLdRecipe(html);
