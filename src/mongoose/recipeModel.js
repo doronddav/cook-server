@@ -52,11 +52,22 @@ const recipeSchema = mongoose.Schema({
 	category: {
 		type: String,
 	},
-	// Whether the recipe is shared with other users (for the future social feed)
+	// Who added the recipe. Every new recipe has one; recipes from before
+	// users existed have none (null) until they are assigned.
+	owner: {
+		type: mongoose.Schema.Types.ObjectId,
+		ref: "User",
+		default: null,
+		index: true,
+	},
+	// Open to everyone: shown on the Explorer page.
 	isGlobalRecipy: {
 		type: Boolean,
 		default: false,
 	},
+	// Groups that see the recipe on their home page. Personal = not global
+	// and no groups.
+	sharedGroups: [{ type: mongoose.Schema.Types.ObjectId, ref: "Group", index: true }],
 	description: {
 		type: String,
 	},

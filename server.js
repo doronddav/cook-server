@@ -6,6 +6,7 @@ require("dotenv").config();
 const recipeRouter = require("./src/express/routes/recipeRoutes.js");
 const pushRouter = require("./src/express/routes/pushRoutes.js");
 const userRouter = require("./src/express/routes/userRoutes.js");
+const groupRouter = require("./src/express/routes/groupRoutes.js");
 const userController = require("./src/express/controllers/userController.js");
 const { startWeeklyTimer } = require("./src/express/controllers/pushController.js");
 const cors = require("cors");
@@ -27,6 +28,7 @@ server.use(express.json({ limit: "12mb" }));
 server.use("/recipes", recipeRouter);
 server.use("/push", pushRouter);
 server.use("/users", userRouter);
+server.use("/groups", groupRouter);
 startWeeklyTimer();
 // server.get("/", recipeRouter);
 

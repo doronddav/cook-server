@@ -1,38 +1,11 @@
-const { clerkClient, getAuth } = require("@clerk/express");
 const { verifyWebhook } = require("@clerk/express/webhooks");
 const User = require("../../mongoose/userModel");
+const Group = require("../../mongoose/groupModel");
+const { clerkClient, currentUser, upsertFromClerk } = require("../auth");
 
 // Fields from our table that are safe to show to other signed-in users.
 const PUBLIC_FIELDS = "firstName lastName username email imageUrl";
-
-// Turn a Clerk user (API object or webhook payload) into our table's fields.
-const fromClerk = (u) => {
-	const emails = u.emailAddresses || u.email_addresses || [];
-	const primaryId = u.primaryEmailAddressId || u.primary_email_address_id;
-	const primary = emails.find((e) => e.id === primaryId) || emails[0];
-	return {
-		email: (primary && (primary.emailAddress || primary.email_address)) || "",
-		firstName: u.firstName ?? u.first_name ?? "",
-		lastName: u.lastName ?? u.last_name ?? "",
-		username: u.username || "",
-		imageUrl: u.imageUrl || u.image_url || "",
-	};
-};
-
-const upsertFromClerk = (clerkId, clerkUser) =>
-	User.findOneAndUpdate(
-		{ clerkId },
-		{ $set: fromClerk(clerkUser), $setOnInsert: { clerkId } },
-		{ new: true, upsert: true },
-	);
-
-// Find the signed-in user's row, creating it from Clerk the first time.
-const currentUser = async (req) => {
-	const { userId } = getAuth(req);
-	const existing = await User.findOne({ clerkId: userId });
-	if (existing) return existing;
-	return upsertFromClerk(userId, await clerkClient.users.getUser(userId));
-};
+exports.PUBLIC_FIELDS = PUBLIC_FIELDS;
 
 const withLinked = (user) =>
 	User.findById(user._id).populate("linkedUsers", PUBLIC_FIELDS);
@@ -133,7 +106,10 @@ exports.webhook = async (req, res) => {
 			await upsertFromClerk(data.id, data);
 		} else if (type === "user.deleted" && data.id) {
 			const gone = await User.findOneAndDelete({ clerkId: data.id });
-			if (gone) await User.updateMany({}, { $pull: { linkedUsers: gone._id } });
+			if (gone) {
+				await User.updateMany({}, { $pull: { linkedUsers: gone._id } });
+				await Group.updateMany({}, { $pull: { members: gone._id, admins: gone._id } });
+			}
 		}
 		res.send("ok");
 	} catch (err) {

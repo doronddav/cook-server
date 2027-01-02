@@ -1,16 +1,11 @@
 const express = require("express");
-const { clerkMiddleware, getAuth } = require("@clerk/express");
+const { optionalClerk, requireSignIn } = require("../auth");
 const userController = require("../controllers/userController");
 
 const router = express.Router();
 
-// Clerk only guards the /users routes, so recipes keep working as before.
-router.use(clerkMiddleware());
-router.use((req, res, next) => {
-	if (!getAuth(req).userId)
-		return res.status(401).json({ status: "fail", message: "Sign in first" });
-	next();
-});
+// Every /users route needs a signed-in user.
+router.use(optionalClerk, requireSignIn);
 
 router.route("/me").get(userController.getMe).put(userController.updateMe);
 router.get("/search", userController.search);
