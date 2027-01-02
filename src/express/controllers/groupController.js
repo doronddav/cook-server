@@ -17,6 +17,7 @@ const view = async (groupId, me) => {
 		...g,
 		admins: g.admins.map(String),
 		isAdmin: has(g.admins, me._id),
+		me: String(me._id),
 	};
 };
 
