@@ -36,6 +36,11 @@ const recipeSchema = mongoose.Schema({
 					type: String,
 					required: false,
 				},
+				// The cook may leave this ingredient out
+				optional: {
+					type: Boolean,
+					default: false,
+				},
 			},
 			required: false,
 		},
